@@ -1,0 +1,38 @@
+name: Validate proof integrity optimization
+on:
+  push:
+    branches: [validation/proof-466]
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Prepare comparison checkout
+        run: |
+          cp benchmark-issue466.py "$RUNNER_TEMP/benchmark-issue466.py"
+          git diff d47f8f32bfc5e80769a8d651b881aa18de13c0c7 HEAD -- scripts/check-proof-integrity.py scripts/tests/test_proof_integrity.py > "$RUNNER_TEMP/issue466.patch"
+          git reset --hard d47f8f32bfc5e80769a8d651b881aa18de13c0c7
+          git apply "$RUNNER_TEMP/issue466.patch"
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-github-cache: false
+          use-mathlib-cache: true
+          mk_all-check: false
+      - name: Compare audits and tests
+        run: python3 "$RUNNER_TEMP/benchmark-issue466.py" --root "$GITHUB_WORKSPACE" --out "$RUNNER_TEMP/issue466-results"
+      - name: Upload benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: issue466-results
+          path: ${{ runner.temp }}/issue466-results
+          if-no-files-found: warn
