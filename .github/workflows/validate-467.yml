@@ -1,0 +1,46 @@
+name: Validate documentation cache upload
+on:
+  push:
+    branches: [validation/docs-467]
+permissions:
+  contents: read
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-github-cache: false
+          use-mathlib-cache: true
+          mk_all-check: false
+      - name: Identify doc-gen4
+        id: revision
+        run: python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, "scripts"); import build_docs as d; print("revision=" + d.resolve_docgen(d.docgen_release(Path(".")))[1])' >> "$GITHUB_OUTPUT"
+      - name: Restore dependency documentation cache
+        id: restore-doc-cache
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/doc-cache
+          key: validation-467-docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ steps.revision.outputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: validation-467-docs-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ steps.revision.outputs.revision }}-
+      - name: Build and export API documentation
+        id: build-docs
+        env:
+          DOCGEN_SRC: github
+        run: python3 scripts/build_docs.py --output-dir "$RUNNER_TEMP/doc-artifacts" --cache-dir "$RUNNER_TEMP/doc-cache" --github-output "$GITHUB_OUTPUT"
+      - name: Save dependency documentation cache
+        if: steps.build-docs.outputs.cache_needs_upload != 'false'
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/doc-cache
+          key: ${{ steps.restore-doc-cache.outputs.cache-primary-key }}
+      - name: Record signal
+        env:
+          RESTORED: ${{ steps.restore-doc-cache.outputs.cache-matched-key }}
+          SIGNAL: ${{ steps.build-docs.outputs.cache_needs_upload }}
+        run: echo "Restored key=$RESTORED cache_needs_upload=$SIGNAL"
