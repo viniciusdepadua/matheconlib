@@ -29,8 +29,8 @@ jobs:
         uses: actions/cache/restore@v5
         with:
           path: ${{ runner.temp }}/doc-cache
-          key: validation-fixture-467-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ steps.revision.outputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: validation-fixture-467-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ steps.revision.outputs.revision }}-
+          key: validation-fixture-467-evidence-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ steps.revision.outputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: validation-fixture-467-evidence-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ steps.revision.outputs.revision }}-
       - name: Build project documentation
         env:
           DOCGEN_SRC: github
@@ -64,6 +64,7 @@ jobs:
           grep -F 'Fixture signatures match the golden files.' "$RUNNER_TEMP/evidence/baseline.log"
           grep -F 'Fixture signatures match the golden files.' "$RUNNER_TEMP/evidence/patched.log"
           python3 .github/workflows/validate-fixture-log.py "$RUNNER_TEMP/evidence/patched.log"
+          cat "$RUNNER_TEMP/evidence/patched.log"
           echo "Baseline seconds: $(cat "$RUNNER_TEMP/evidence/baseline.time")"
           echo "Patched seconds: $(cat "$RUNNER_TEMP/evidence/patched.time")"
       - name: Upload comparison logs
