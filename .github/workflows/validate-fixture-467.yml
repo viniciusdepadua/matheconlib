@@ -1,0 +1,75 @@
+name: Validate fixture tool reuse
+on:
+  push:
+    branches: [validation/docs-fixture-467]
+permissions:
+  contents: read
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-github-cache: false
+          use-mathlib-cache: true
+          mk_all-check: false
+      - name: Identify documentation cache
+        id: revision
+        run: python3 -c 'import sys; from pathlib import Path; sys.path.insert(0, "scripts"); import build_docs as d; print("revision=" + d.resolve_docgen(d.docgen_release(Path(".")))[1])' >> "$GITHUB_OUTPUT"
+      - name: Restore dependency documentation cache
+        id: restore
+        uses: actions/cache/restore@v5
+        with:
+          path: ${{ runner.temp }}/doc-cache
+          key: validation-fixture-467-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ steps.revision.outputs.revision }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: validation-fixture-467-${{ runner.os }}-${{ runner.arch }}-${{ hashFiles('lean-toolchain', 'lake-manifest.json') }}-${{ steps.revision.outputs.revision }}-
+      - name: Build project documentation
+        env:
+          DOCGEN_SRC: github
+        run: |
+          mkdir -p "$RUNNER_TEMP/evidence"
+          set -o pipefail
+          python3 scripts/build_docs.py --output-dir "$RUNNER_TEMP/doc-artifacts" --cache-dir "$RUNNER_TEMP/doc-cache" 2>&1 | tee "$RUNNER_TEMP/evidence/project-docs.log"
+      - name: Save dependency documentation cache
+        uses: actions/cache/save@v5
+        with:
+          path: ${{ runner.temp }}/doc-cache
+          key: ${{ steps.restore.outputs.cache-primary-key }}
+      - name: Compare fixture on same runner
+        env:
+          DOCGEN_SRC: github
+        run: |
+          set -euo pipefail
+          cp scripts/build_docs.py "$RUNNER_TEMP/patched-build-docs.py"
+          cp scripts/tests/docs_e2e.py "$RUNNER_TEMP/patched-docs-e2e.py"
+          restore_scripts() {
+            cp "$RUNNER_TEMP/patched-build-docs.py" scripts/build_docs.py
+            cp "$RUNNER_TEMP/patched-docs-e2e.py" scripts/tests/docs_e2e.py
+          }
+          trap restore_scripts EXIT
+          git show d47f8f32bfc5e80769a8d651b881aa18de13c0c7:scripts/build_docs.py > scripts/build_docs.py
+          git show d47f8f32bfc5e80769a8d651b881aa18de13c0c7:scripts/tests/docs_e2e.py > scripts/tests/docs_e2e.py
+          /usr/bin/time -f '%e' -o "$RUNNER_TEMP/evidence/baseline.time" python3 scripts/tests/docs_e2e.py --cache-dir "$RUNNER_TEMP/baseline-fixture-cache" > "$RUNNER_TEMP/evidence/baseline.log" 2>&1
+          rm -rf scripts/tests/fixtures/docs-e2e/.lake
+          restore_scripts
+          /usr/bin/time -f '%e' -o "$RUNNER_TEMP/evidence/patched.time" python3 scripts/tests/docs_e2e.py --cache-dir "$RUNNER_TEMP/patched-fixture-cache" --tool-builds-dir "$RUNNER_TEMP/doc-cache/tool-builds" > "$RUNNER_TEMP/evidence/patched.log" 2>&1
+          grep -F 'Fixture signatures match the golden files.' "$RUNNER_TEMP/evidence/baseline.log"
+          grep -F 'Fixture signatures match the golden files.' "$RUNNER_TEMP/evidence/patched.log"
+          python3 .github/workflows/validate-fixture-log.py "$RUNNER_TEMP/evidence/patched.log"
+          echo "Baseline seconds: $(cat "$RUNNER_TEMP/evidence/baseline.time")"
+          echo "Patched seconds: $(cat "$RUNNER_TEMP/evidence/patched.time")"
+      - name: Upload comparison logs
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: fixture-467-attempt-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/evidence
+          if-no-files-found: warn
