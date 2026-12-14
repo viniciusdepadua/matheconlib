@@ -1,0 +1,32 @@
+name: Validate process-parallel proof-integrity tests
+on:
+  push:
+    branches: [validation/proof-589]
+permissions:
+  contents: read
+jobs:
+  benchmark:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v5
+      - uses: leanprover/lean-action@v1
+        with:
+          auto-config: false
+          build: false
+          test: false
+          lint: false
+          use-github-cache: false
+          use-mathlib-cache: true
+          mk_all-check: false
+      - name: Compare serial and class-level process runs
+        run: |
+          python3 benchmark-issue589.py --root "$GITHUB_WORKSPACE" \
+            --out "$RUNNER_TEMP/issue589-results" --pairs 4 --workers 2 --expect-tests 36
+      - name: Upload benchmark evidence
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: issue589-results
+          path: ${{ runner.temp }}/issue589-results
+          if-no-files-found: warn
