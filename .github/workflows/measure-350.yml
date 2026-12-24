@@ -1,0 +1,108 @@
+name: Measure project cache (matheconlib#350)
+
+# Runs only in a fork. The branch is upstream main b3ecb288 plus this file and trial.sh.
+on:
+  push:
+    branches: [measure-350]
+
+permissions:
+  contents: read
+
+env:
+  # Warm state: build artifacts of the commit the real merge-queue run for b3ecb288 restored.
+  BASE: 4b1f896e76a3cd70a888b7c4ba73de10a5aa9d8d
+
+jobs:
+  # Fail within seconds if the measuring wrapper does not work on this runner image.
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+        with: {persist-credentials: false}
+      - run: |
+          export OUT="$RUNNER_TEMP/out"; mkdir -p "$OUT"
+          bash scripts-350/trial.sh smoke python3 -c 'import time; x = bytearray(600 * 2**20); time.sleep(3)'
+          python3 - "$OUT/smoke.json" <<'PY'
+          import json, sys
+          r = json.load(open(sys.argv[1]))
+          assert r["exit"] == 0 and 3 <= r["wall_s"] < 30 and 0.55 < r["peak_cgroup_gib"] < 1.5, r
+          PY
+          if bash scripts-350/trial.sh failing false; then echo "exit status was lost"; exit 1; fi
+
+  seed:
+    needs: smoke
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+        with: {ref: "${{ env.BASE }}", persist-credentials: false}
+      - uses: leanprover/lean-action@v1
+        with: {auto-config: false, build: false, test: false, lint: false, use-github-cache: false, use-mathlib-cache: true, mk_all-check: false}
+      - run: python3 scripts/check-proof-integrity.py --build-only
+      - run: tar -czf "$RUNNER_TEMP/base-build.tgz" .lake/build
+      - uses: actions/upload-artifact@v4
+        with: {name: base-build, path: "${{ runner.temp }}/base-build.tgz", retention-days: 7}
+
+  # Every condition runs on the same machine, because audit speed differs by up to 1.8x between
+  # ubuntu-latest machines. Worker orders form a Latin square, crossed with which state goes first.
+  trial:
+    needs: seed
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        states: ["warm cold", "cold warm"]
+        workers: ["1 2 3", "2 3 1", "3 1 2"]
+    env:
+      STATES: ${{ matrix.states }}
+      WORKERS: ${{ matrix.workers }}
+    steps:
+      - uses: actions/checkout@v5
+        with: {persist-credentials: false}
+      - uses: leanprover/lean-action@v1
+        with: {auto-config: false, build: false, test: false, lint: false, use-github-cache: false, use-mathlib-cache: true, mk_all-check: false}
+      - uses: actions/download-artifact@v4
+        with: {name: base-build, path: "${{ runner.temp }}/base"}
+      - name: Measure
+        run: |
+          set -euo pipefail
+          export OUT="$RUNNER_TEMP/out"; mkdir -p "$OUT"
+          { lscpu; free -b; echo "states=$STATES workers=$WORKERS"; } > "$OUT/machine.txt"
+          trial() { bash scripts-350/trial.sh "$@"; }
+          # mk_all is rebuilt in every CI run because its artifacts live outside .lake/build.
+          trial imports-1 bash scripts/update-imports.sh --check
+          trial imports-2 bash scripts/update-imports.sh --check
+          for state in $STATES; do
+            rm -rf .lake/build
+            if [ "$state" = warm ]; then tar -xzf "$RUNNER_TEMP/base/base-build.tgz"; fi
+            trial "build-$state" python3 scripts/check-proof-integrity.py --build-only
+            (cd .lake/build/lib/lean && find . -name '*.olean*' -type f -print0 | sort -z | xargs -0 sha256sum) > "$OUT/oleans-$state.txt"
+            for jobs in $WORKERS; do
+              trial "audit-$state-$jobs" python3 scripts/check-proof-integrity.py --audit-only \
+                --jobs "$jobs" --report "$OUT/report-$state-$jobs.json"
+            done
+          done
+          cat "$OUT"/*.json | grep wall_s
+      - name: Compare artifacts and audit reports
+        run: |
+          cd "$RUNNER_TEMP/out"
+          cmp oleans-warm.txt oleans-cold.txt && echo "warm and cold .olean files are identical"
+          sha256sum report-*.json
+          python3 - <<'PY'
+          import glob, json
+          keys = ("status", "declarations_checked", "elaboration_declarations_checked")
+          seen = {}
+          for f in sorted(glob.glob("report-*.json")):
+              r = json.load(open(f))
+              seen[f] = [r[k] for k in keys] + [len(r["sources"]), len(r["violations"]), len(r["elaboration_violations"])]
+              print(f, seen[f])
+          assert len({json.dumps(v) for v in seen.values()}) == 1, "audit coverage differs"
+          PY
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: trial-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/out
+          retention-days: 90
